@@ -70,14 +70,14 @@ jobs:
         os:
           - &ubuntu
             name: Ubuntu 24.04
-            runner: '["self-hosted", "Linux", "X64", "fujinet-builder"]'
+            runner: '["ubuntu-latest"]'
             container: '{"image":"ubuntu:24.04","options":"--add-host=host.docker.internal:host-gateway"}'
             target: ubuntu-24.04-amd64
             default-shell: bash
           # cross-built with MinGW-w64 on Linux; the tests run under Wine
           - &windows
             name: Windows
-            runner: '["self-hosted", "Linux", "X64", "fujinet-builder"]'
+            runner: '["ubuntu-latest"]'
             container: '{"image":"ubuntu:24.04","options":"--add-host=host.docker.internal:host-gateway"}'
             target: windows-x64
             default-shell: bash
@@ -330,14 +330,6 @@ jobs:
       matrix:
         os:
           - *ubuntu
-          # tahoe is an Intel VM, so this is a cross-build whose binary cannot be run there
-          - name: macOS ARM
-            container: 'null'
-            target: macos-arm64
-            runner: '["self-hosted", "macOS", "X64", "tahoe"]'
-            arch: arm64
-            skip-tests: '1'
-            default-shell: bash
           - *windows
         fujinet_target:
           - ADAM
