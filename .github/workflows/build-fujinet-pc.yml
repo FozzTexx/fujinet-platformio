@@ -61,51 +61,38 @@ env:
   DEBIAN_FRONTEND: noninteractive
 
 jobs:
-  build:
+  # Builds and tests one target first. The rest don't start unless it passes, and they
+  # reuse the objects it compiled.
+  atari:
     strategy:
       fail-fast: false
       matrix:
         os:
-          - name: Ubuntu 24.04
+          - &ubuntu
+            name: Ubuntu 24.04
             runner: '["self-hosted", "Linux", "X64", "fujinet-builder"]'
             container: '{"image":"ubuntu:24.04","options":"--add-host=host.docker.internal:host-gateway"}'
             target: ubuntu-24.04-amd64
             default-shell: bash
-          # tahoe is an Intel VM, so this is a cross-build whose binary cannot be run there
-          - name: macOS ARM
-            container: 'null'
-            target: macos-arm64
-            runner: '["self-hosted", "macOS", "X64", "tahoe"]'
-            arch: arm64
-            skip-tests: '1'
-            default-shell: bash
           # cross-built with MinGW-w64 on Linux; the tests run under Wine
-          - name: Windows
+          - &windows
+            name: Windows
             runner: '["self-hosted", "Linux", "X64", "fujinet-builder"]'
             container: '{"image":"ubuntu:24.04","options":"--add-host=host.docker.internal:host-gateway"}'
             target: windows-x64
             default-shell: bash
         fujinet_target:
-          - ADAM
-          - APPLE
           - ATARI
-          - COCO
-          - IEC
-          - LYNX
-          - RS232
 
-    # continue-on-error: true
+    # The branch rules require these checks by name
     name: "${{ matrix.os.name }}: Target ${{ matrix.fujinet_target }}"
     runs-on: ${{ fromJSON(matrix.os.runner) }}
     container: ${{ fromJSON(matrix.os.container) }}
     defaults:
       run:
         shell: ${{ matrix.os.default-shell }}
-    outputs:
-      fujinet_version: ${{ steps.version.outputs.fujinet }}
-      build_date: ${{ steps.version.outputs.build_date }}
 
-    steps:
+    steps: &build-steps
     - name: '[Linux] Install base tools'
       if: ${{ startsWith(matrix.os.target, 'ubuntu') || startsWith(matrix.os.target, 'windows') }}
       shell: bash
@@ -245,6 +232,26 @@ jobs:
       if: ${{ startsWith(matrix.os.target, 'windows') && steps.mingw-cache.outputs.cache-hit != 'true' }}
       run: .github/workflows/mingw-deps.sh "$RUNNER_TEMP/mingw"
 
+    # The cache lasts for one run, so it can't hold an object from an older build
+    - name: '[Linux] Fetch the objects ATARI compiled'
+      if: ${{ !startsWith(matrix.os.target, 'macos') && matrix.fujinet_target != 'ATARI' }}
+      # A rerun can outlive the artifact; it then compiles everything
+      continue-on-error: true
+      uses: actions/download-artifact@v4
+      with:
+        name: ccache-${{ matrix.os.target }}
+        path: /tmp/ccache
+
+    - name: '[Linux] Set up ccache'
+      if: ${{ !startsWith(matrix.os.target, 'macos') }}
+      run: |
+        apt-get install -y --no-install-recommends ccache
+        export CCACHE_DIR=/tmp/ccache
+        ccache --zero-stats
+        echo "CCACHE_DIR=$CCACHE_DIR" >> "$GITHUB_ENV"
+        echo "CMAKE_C_COMPILER_LAUNCHER=ccache" >> "$GITHUB_ENV"
+        echo "CMAKE_CXX_COMPILER_LAUNCHER=ccache" >> "$GITHUB_ENV"
+
     - name: '[regular OS] 🚧 Build FujiNet-PC (matrix.fujinet_target)'
       if: ${{ !startsWith(matrix.os.target, 'windows') }}
       env:
@@ -267,6 +274,20 @@ jobs:
           -DCMAKE_PREFIX_PATH="$RUNNER_TEMP/mingw" -DMBEDTLS_ROOT_DIR="$RUNNER_TEMP/mingw" \
           -DCMAKE_CROSSCOMPILING_EMULATOR=wine \
           "-DCMAKE_C_FLAGS=$WARN" "-DCMAKE_CXX_FLAGS=$WARN"
+
+    - name: '[Linux] Show ccache results'
+      if: ${{ !startsWith(matrix.os.target, 'macos') }}
+      run: ccache --show-stats
+
+    - name: '[Linux] Pass the compiled objects to the other targets'
+      if: ${{ !startsWith(matrix.os.target, 'macos') && matrix.fujinet_target == 'ATARI' }}
+      uses: actions/upload-artifact@v4
+      with:
+        name: ccache-${{ matrix.os.target }}
+        path: /tmp/ccache
+        compression-level: 0
+        retention-days: 1
+        overwrite: true
 
     # - name: Configure CMake
     #   #run: cmake -B build -DFUJINET_TARGET=${{matrix.fujinet_target}} -DCMAKE_BUILD_TYPE=${{env.BUILD_TYPE}}
@@ -302,6 +323,49 @@ jobs:
         name: fujinet-pc-${{ matrix.fujinet_target }}_${{ steps.version.outputs.fujinet }}_${{ matrix.os.target }}
         path: build/fujinet-pc-${{ matrix.fujinet_target }}_${{ steps.version.outputs.fujinet }}_${{ matrix.os.target }}.tar
 
+  build:
+    needs: atari
+    strategy:
+      fail-fast: false
+      matrix:
+        os:
+          - *ubuntu
+          # tahoe is an Intel VM, so this is a cross-build whose binary cannot be run there
+          - name: macOS ARM
+            container: 'null'
+            target: macos-arm64
+            runner: '["self-hosted", "macOS", "X64", "tahoe"]'
+            arch: arm64
+            skip-tests: '1'
+            default-shell: bash
+          - *windows
+        fujinet_target:
+          - ADAM
+          - APPLE
+          - ATARI
+          - COCO
+          - IEC
+          - LYNX
+          - RS232
+        exclude:
+          - os: *ubuntu
+            fujinet_target: ATARI
+          - os: *windows
+            fujinet_target: ATARI
+
+    # continue-on-error: true
+    name: "${{ matrix.os.name }}: Target ${{ matrix.fujinet_target }}"
+    runs-on: ${{ fromJSON(matrix.os.runner) }}
+    container: ${{ fromJSON(matrix.os.container) }}
+    defaults:
+      run:
+        shell: ${{ matrix.os.default-shell }}
+    outputs:
+      fujinet_version: ${{ steps.version.outputs.fujinet }}
+      build_date: ${{ steps.version.outputs.build_date }}
+
+    steps: *build-steps
+
   release:
     if: ${{ github.event_name == 'schedule' || github.event.inputs.prepRelease == 'true' }}
     # Create GitHub release
@@ -325,6 +389,7 @@ jobs:
     - name: Download build artifacts
       uses: actions/download-artifact@v4
       with:
+        pattern: fujinet-pc-*
         path: release
 
     - name: Display structure of downloaded files

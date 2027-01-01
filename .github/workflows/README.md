@@ -9,6 +9,9 @@ Firmware CI is build-only; the PC workflow is the only one that runs tests.
   "Install base tools" step because the bare image has no git, `gh` or compiler.
 - The ESP32 jobs keep PlatformIO's packages in the host Docker volume `fujinet-ci-cache`, mounted at `/ci-cache`. Pull-request jobs mount it
   read-only, so only push, schedule and release jobs can add to it and a PR cannot plant a toolchain that a later build would use.
+- `build-fujinet-pc.yml` builds and tests ATARI on Ubuntu and Windows first. The
+  other targets start only if both pass, and reuse the objects they compiled
+  through a ccache that lasts for that one run.
 - Containers reach a caching apt mirror on the runner host (`host.docker.internal:3142`, backed by mirrors.edge.kernel.org) and
   fall back to that mirror directly when it is down; the default `archive.ubuntu.com` often times out from the runner.
 - `tahoe` is an Intel macOS VM with no Homebrew, thrown away after each job; `build-fujinet-pc.yml` builds its own
